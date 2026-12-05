@@ -461,6 +461,7 @@ pub fn run_neat(
     }
     let seq_cache = SeqBlockCache::new(&ctx.reference, &contig_order_in_file);
     ctx.budget_scale = target_budget_scale(&ctx, &seq_cache, &contig_order_in_file)?;
+    warn_off_target_svs(&ctx);
     let chunk_work: Vec<ChunkWork> = contig_order_in_file
         .iter()
         .enumerate()
@@ -920,7 +921,8 @@ fn process_chunk(
         let mut block_frags: Vec<PlacedFragment> = Vec::new();
         // SV coverage multipliers are needed here to scale fragment counts.
         // Even though they are also in MutatedMap, we need them as intervals.
-        let sv_variants: Vec<Variant> = mutated_map.sv_records.iter().cloned().collect();
+        let sv_variants: Vec<Variant> =
+            sv_records_for_reads(ctx, &contig_name, &mutated_map.sv_records);
         let coverage_multipliers = build_coverage_multipliers(
             &sv_variants,
             ctx.config.ploidy,
@@ -1259,7 +1261,7 @@ fn process_chunk(
     // suppressed. No-op (no RNG drawn) when the contig has no suppressible SVs.
     let block_fragments = suppress_junction_double_count(
         block_fragments,
-        &mutated_map.sv_records,
+        &sv_records_for_reads(ctx, &contig_name, &mutated_map.sv_records),
         ctx.config.ploidy,
         ctx.config.read_len,
         ctx.config.paired_ended,
@@ -1268,7 +1270,7 @@ fn process_chunk(
     )?;
 
     let dup_spans = dup_spans(
-        &mutated_map.sv_records,
+        &sv_records_for_reads(ctx, &contig_name, &mutated_map.sv_records),
         ctx.config.ploidy,
         ctx.config.subclone_model.is_some(),
     );
@@ -1783,7 +1785,7 @@ fn process_chimeric_variants(
         let Some(m_map) = ctx.mutated_maps.get(contig_name) else {
             continue;
         };
-        for sv_rec in &m_map.sv_records {
+        for sv_rec in &sv_records_for_reads(ctx, contig_name, &m_map.sv_records) {
             let sv = match sv_rec.alternate.as_symbolic() {
                 Some(s) => s,
                 _ => continue,
@@ -4154,6 +4156,82 @@ fn scale_junction_coverage(base: usize, mult: f64, budget_scale: f64) -> usize {
         return 0;
     }
     scale_coverage(base, mult * budget_scale)
+}
+
+/// Whether a structural variant is simulated under a `target_bed` (#891). An event with an extent
+/// (DEL, INV, DUP, ...) needs its anchor and the last base of its span inside a target. A breakend
+/// is one junction with two ends and is kept if either end is inside a target. Positions are
+/// 0-based; a target covers `start <= pos < end`.
+fn sv_is_on_target(bed: &HashMap<String, Vec<BedRecord>>, contig: &str, rec: &Variant) -> bool {
+    let inside = |c: &str, pos: usize| {
+        bed.get(c)
+            .is_some_and(|regions| regions.iter().any(|r| r.start <= pos && pos < r.end))
+    };
+    let here = inside(contig, rec.location);
+    let Some(sv) = rec.alternate.as_symbolic() else {
+        return here;
+    };
+    if sv.sv_type == SvType::Bnd {
+        // A breakend is one junction with two ends, usually far apart. A fragment over the junction
+        // is captured if either end is on target, so either end keeps it (the pair is deduplicated
+        // by junction, so the mate record cannot emit it twice).
+        let mate = match (&sv.mate_contig, sv.mate_pos) {
+            (Some(c), Some(p)) => inside(c, p.saturating_sub(1)),
+            _ => false,
+        };
+        return here || mate;
+    }
+    if !here {
+        return false;
+    }
+    match sv
+        .end
+        .or_else(|| sv.span(rec.location).map(|n| rec.location + n - 1))
+    {
+        Some(end) => inside(contig, end.saturating_sub(1).max(rec.location)),
+        None => true,
+    }
+}
+
+/// The SV records read generation sees on one contig. Under a `target_bed`, an event that is not
+/// wholly on target is left out: it gets no junction reads, no depth change and no duplication
+/// extra copy, as if it were absent from the reads. It stays in the truth VCF (#891).
+fn sv_records_for_reads(ctx: &ContigContext, contig: &str, records: &[Variant]) -> Vec<Variant> {
+    match ctx.target_bed {
+        Some(bed) => records
+            .iter()
+            .filter(|r| sv_is_on_target(bed, contig, r))
+            .cloned()
+            .collect(),
+        None => records.to_vec(),
+    }
+}
+
+/// Logs one warning if any SV record is left out of read generation by [`sv_is_on_target`], with
+/// the count and the first such record, so a user can confirm it is intended (#891).
+fn warn_off_target_svs(ctx: &ContigContext) {
+    let Some(bed) = ctx.target_bed else {
+        return;
+    };
+    let mut count = 0usize;
+    let mut first: Option<String> = None;
+    for contig in ctx.contig_order.iter() {
+        let Some(m_map) = ctx.mutated_maps.get(contig) else {
+            continue;
+        };
+        for rec in &m_map.sv_records {
+            if !sv_is_on_target(bed, contig, rec) {
+                count += 1;
+                first.get_or_insert_with(|| format!("{contig}:{}", rec.location + 1));
+            }
+        }
+    }
+    if let Some(first) = first {
+        warn!(
+            "target_bed: {count} structural variant record(s) are not wholly inside the targets \
+             (first: {first}). They get no reads and no depth change, and stay in the truth VCF"
+        );
+    }
 }
 
 /// The fragment-budget multiplier that makes `coverage` mean on-target depth on a `target_bed`
