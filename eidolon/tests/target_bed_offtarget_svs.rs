@@ -153,12 +153,12 @@ fn events() -> Vec<String> {
         sv(520_000, "out_inv", "INV", 521_000),
         sv(540_000, "out_dup", "DUP", 543_000),
         sv(179_500, "edge_del", "DEL", 181_000),
-        // A breakend pair with one side outside the target.
+        // A breakend pair with both ends outside the target.
         format!(
-            "{CONTIG}\t150000\tb_a\tG\tG]{CONTIG}:600000]\t60\tPASS\tSVTYPE=BND;MATEID=b_b\tGT\t0|1"
+            "{CONTIG}\t560000\tb_a\tG\tG]{CONTIG}:600000]\t60\tPASS\tSVTYPE=BND;MATEID=b_b\tGT\t0|1"
         ),
         format!(
-            "{CONTIG}\t600000\tb_b\tC\tC]{CONTIG}:150000]\t60\tPASS\tSVTYPE=BND;MATEID=b_a\tGT\t0|1"
+            "{CONTIG}\t600000\tb_b\tC\tC]{CONTIG}:560000]\t60\tPASS\tSVTYPE=BND;MATEID=b_a\tGT\t0|1"
         ),
     ]
 }
@@ -177,6 +177,10 @@ fn events_not_wholly_on_target_get_no_reads_and_one_warning() {
         ("outside INV", "_520000_521000"),
         ("outside DUP", "_540000_543000"),
         ("edge-straddling DEL", "_179500_181000"),
+        (
+            "breakend with both ends off target",
+            "EIDOLON_chimeric_synth1_",
+        ),
     ] {
         assert_eq!(o.chimeric(needle), 0, "{what} still emitted junction reads");
     }
@@ -259,7 +263,7 @@ fn bnd_pair(a: usize, b: usize, id: &str) -> Vec<String> {
 
 /// A breakend's reads are named `EIDOLON_chimeric_<contig>_<pos>_<contig>_<mate>_...`.
 #[test]
-fn a_breakend_with_one_side_off_target_gets_no_reads_and_one_wholly_on_target_does() {
+fn a_breakend_is_simulated_if_either_end_is_on_target_and_not_if_neither_is() {
     let tmp = tempfile::tempdir().unwrap();
     let tag = format!("EIDOLON_chimeric_{CONTIG}_");
     let on = run(
@@ -274,18 +278,43 @@ fn a_breakend_with_one_side_off_target_gets_no_reads_and_one_wholly_on_target_do
         on.chimeric(&tag)
     );
     assert_eq!(on.warnings(), 0);
+    // One end on target: the junction is still captured, once (the pair is deduplicated).
     let half = run(
         tmp.path(),
         "bnd_half",
         true,
         &bnd_pair(150_000, 600_000, "half"),
     );
+    let untargeted = run(
+        tmp.path(),
+        "bnd_half_all",
+        false,
+        &bnd_pair(150_000, 600_000, "half"),
+    );
+    assert!(
+        half.chimeric(&tag) > 10,
+        "a breakend with one end on target emitted {} reads",
+        half.chimeric(&tag)
+    );
     assert_eq!(
         half.chimeric(&tag),
-        0,
-        "a breakend with its mate off target still emitted reads"
+        untargeted.chimeric(&tag),
+        "one end on target should emit the same junction count as an untargeted run"
     );
-    assert_eq!(half.warnings(), 1);
+    assert_eq!(half.warnings(), 0);
+    // Neither end on target: nothing.
+    let off = run(
+        tmp.path(),
+        "bnd_off",
+        true,
+        &bnd_pair(500_000, 600_000, "off"),
+    );
+    assert_eq!(
+        off.chimeric(&tag),
+        0,
+        "a breakend with neither end on target emitted reads"
+    );
+    assert_eq!(off.warnings(), 1);
 }
 
 /// Fragments that cross a duplication's start are diverted from the regular pass to be replaced by

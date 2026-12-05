@@ -4158,26 +4158,31 @@ fn scale_junction_coverage(base: usize, mult: f64, budget_scale: f64) -> usize {
     scale_coverage(base, mult * budget_scale)
 }
 
-/// Whether every locus a structural variant touches lies inside a target (#891): its anchor, and
-/// the last base of its span, or for a breakend its mate's position. Positions are 0-based; a
-/// target covers `start <= pos < end`. An event that is only partly on target, or not at all, is
-/// not on target.
+/// Whether a structural variant is simulated under a `target_bed` (#891). An event with an extent
+/// (DEL, INV, DUP, ...) needs its anchor and the last base of its span inside a target. A breakend
+/// is one junction with two ends and is kept if either end is inside a target. Positions are
+/// 0-based; a target covers `start <= pos < end`.
 fn sv_is_on_target(bed: &HashMap<String, Vec<BedRecord>>, contig: &str, rec: &Variant) -> bool {
     let inside = |c: &str, pos: usize| {
         bed.get(c)
             .is_some_and(|regions| regions.iter().any(|r| r.start <= pos && pos < r.end))
     };
-    if !inside(contig, rec.location) {
-        return false;
-    }
+    let here = inside(contig, rec.location);
     let Some(sv) = rec.alternate.as_symbolic() else {
-        return true;
+        return here;
     };
     if sv.sv_type == SvType::Bnd {
-        return match (&sv.mate_contig, sv.mate_pos) {
+        // A breakend is one junction with two ends, usually far apart. A fragment over the junction
+        // is captured if either end is on target, so either end keeps it (the pair is deduplicated
+        // by junction, so the mate record cannot emit it twice).
+        let mate = match (&sv.mate_contig, sv.mate_pos) {
             (Some(c), Some(p)) => inside(c, p.saturating_sub(1)),
-            _ => true,
+            _ => false,
         };
+        return here || mate;
+    }
+    if !here {
+        return false;
     }
     match sv
         .end
