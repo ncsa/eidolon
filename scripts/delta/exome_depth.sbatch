@@ -103,7 +103,10 @@ wait "$pid"; rc=$?
 t1=$(date +%s)
 [[ "$rc" -eq 0 ]] || { tail -20 "$OUTDIR/run.log" >&2; fail "gen-reads rc=$rc"; }
 echo "wall:    $((t1 - t0)) s   peak RSS (sampled): $((peak / 1024)) MiB"
-grep -E "target_bed:|warn|WARN" "$OUTDIR/run.log" | head -10
+grep "target_bed:" "$OUTDIR/run.log" || echo "WARNING: no target_bed scale line in the run log"
+nwarn="$(grep -c "WARN" "$OUTDIR/run.log")"
+echo "warnings: $nwarn in the run log (first 5 below; all in $OUTDIR/run.log)"
+grep "WARN" "$OUTDIR/run.log" | head -5
 
 BAM="$OUTDIR/out/o.bam"
 [[ -f "$BAM" ]] || BAM="$(ls "$OUTDIR"/out/*.bam 2>/dev/null | head -1)"
