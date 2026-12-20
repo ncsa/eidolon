@@ -72,7 +72,9 @@ PLOIDY="${PLOIDY:-2}"
 SV_RATE_SCALE="${SV_RATE_SCALE:-0}"        # germline-style by default; >0 for SVs
 SEED_ROOT="${SEED_ROOT:-eidolon wg shard}"
 CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$SCRATCH/cargo-target/eidolon}"
-EIDOLON_BIN="$CARGO_TARGET_DIR/release/eidolon"
+EIDOLON_BIN="${EIDOLON_BIN:-$CARGO_TARGET_DIR/release/eidolon}"   # override to compare builds
+LOG_LEVEL="${LOG_LEVEL:-warn}"
+BASENAME_KEY="${BASENAME_KEY:-output_basename}"   # v4.x binaries: output_filename
 
 source "$HOME/.cargo/env" 2>/dev/null || true
 
@@ -111,14 +113,14 @@ produce_vcf: true
 produce_bam: false
 overwrite_output: true
 output_dir: $outdir
-output_basename: s
+$BASENAME_KEY: s
 rng_seed: $SEED_ROOT $id
 sv_rate_scale: $SV_RATE_SCALE
 target_bed: $bed
 num_threads: 1
 YAML
     echo "  shard $id start: $(cat "$bed")"
-    /usr/bin/time -v -o "$outdir/time.txt" "$EIDOLON_BIN" --log-level warn gen-reads -c "$outdir/sim.yml" \
+    /usr/bin/time -v -o "$outdir/time.txt" "$EIDOLON_BIN" --log-level "$LOG_LEVEL" gen-reads -c "$outdir/sim.yml" \
         > "$outdir/run.log" 2>&1
 }
 
